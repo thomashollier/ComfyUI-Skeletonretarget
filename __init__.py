@@ -1,36 +1,25 @@
-try:
-    from .nodes.extract import ExtractSkeletonFromPose
-    from .nodes.transform import ComputeRetargetTransform, ApplyRetargetTransform
-    from .nodes.visualization import SkeletonToOpenPoseImage
-    from .nodes.face_landmarker import MediaPipeFaceLandmarker
-    from .nodes.reorient_face_mesh import ReorientFaceMesh
-    from .nodes.render_textured_face import RenderTexturedFaceMesh
+import traceback
 
-    NODE_CLASS_MAPPINGS = {
-        "ExtractSkeletonFromPose": ExtractSkeletonFromPose,
-        "ComputeRetargetTransform": ComputeRetargetTransform,
-        "ApplyRetargetTransform": ApplyRetargetTransform,
-        "SkeletonToOpenPoseImage": SkeletonToOpenPoseImage,
-        "MediaPipeFaceLandmarker": MediaPipeFaceLandmarker,
-        "ReorientFaceMesh": ReorientFaceMesh,
-        "RenderTexturedFaceMesh": RenderTexturedFaceMesh,
-    }
+NODE_CLASS_MAPPINGS = {}
+NODE_DISPLAY_NAME_MAPPINGS = {}
 
-    NODE_DISPLAY_NAME_MAPPINGS = {
-        "ExtractSkeletonFromPose": "Extract Skeleton From Pose",
-        "ComputeRetargetTransform": "Compute Retarget Transform",
-        "ApplyRetargetTransform": "Apply Retarget Transform",
-        "SkeletonToOpenPoseImage": "Skeleton To OpenPose Image",
-        "MediaPipeFaceLandmarker": "MediaPipe Face Landmarker",
-        "ReorientFaceMesh": "Reorient Face Mesh",
-        "RenderTexturedFaceMesh": "Render Textured Face Mesh",
-    }
+_NODE_SPECS = [
+    (".nodes.extract", "ExtractSkeletonFromPose", "Extract Skeleton From Pose"),
+    (".nodes.transform", "ComputeRetargetTransform", "Compute Retarget Transform"),
+    (".nodes.transform", "ApplyRetargetTransform", "Apply Retarget Transform"),
+    (".nodes.visualization", "SkeletonToOpenPoseImage", "Skeleton To OpenPose Image"),
+    (".nodes.face_landmarker", "MediaPipeFaceLandmarker", "MediaPipe Face Landmarker"),
+    (".nodes.reorient_face_mesh", "ReorientFaceMesh", "Reorient Face Mesh"),
+    (".nodes.render_textured_face", "RenderTexturedFaceMesh", "Render Textured Face Mesh"),
+]
 
-    __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
+for module_path, class_name, display_name in _NODE_SPECS:
+    try:
+        module = __import__(__name__ + module_path, fromlist=[class_name])
+        NODE_CLASS_MAPPINGS[class_name] = getattr(module, class_name)
+        NODE_DISPLAY_NAME_MAPPINGS[class_name] = display_name
+    except Exception:
+        print(f"[Skeletonretarget] Failed to register {class_name} from {module_path}:")
+        traceback.print_exc()
 
-except ImportError:
-    # Running outside the ComfyUI package context (e.g. pytest standalone).
-    # Nodes are imported directly in tests via sys.path, so this is safe to skip.
-    NODE_CLASS_MAPPINGS = {}
-    NODE_DISPLAY_NAME_MAPPINGS = {}
-    __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
+__all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]

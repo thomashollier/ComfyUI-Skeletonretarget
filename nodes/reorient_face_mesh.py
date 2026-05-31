@@ -1,6 +1,10 @@
 import torch
-from utils.rotation_utils import euler_to_rotation_matrix, compute_vertex_normals
-from utils.face_mesh_topology import get_face_triangles
+try:
+    from ..utils.rotation_utils import euler_to_rotation_matrix, compute_vertex_normals
+    from ..utils.face_mesh_topology import get_face_triangles
+except ImportError:
+    from utils.rotation_utils import euler_to_rotation_matrix, compute_vertex_normals
+    from utils.face_mesh_topology import get_face_triangles
 
 
 class ReorientFaceMesh:

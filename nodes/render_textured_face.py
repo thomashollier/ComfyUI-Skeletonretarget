@@ -1,8 +1,12 @@
 import cv2
 import numpy as np
 import torch
-from utils.face_mesh_topology import get_face_triangles
-from utils.facing_ratio import compute_facing_ratio
+try:
+    from ..utils.face_mesh_topology import get_face_triangles
+    from ..utils.facing_ratio import compute_facing_ratio
+except ImportError:
+    from utils.face_mesh_topology import get_face_triangles
+    from utils.facing_ratio import compute_facing_ratio
 
 
 class RenderTexturedFaceMesh:

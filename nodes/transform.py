@@ -3,8 +3,10 @@ import math
 import json
 try:
     from ..utils.geometry import compute_torso_anchor, compute_rotation, get_anchor_indices, euclidean_distance, auto_select_anchor_mode
+    from ..utils.definitions import get_parent_table, get_traversal_order
 except ImportError:
     from utils.geometry import compute_torso_anchor, compute_rotation, get_anchor_indices, euclidean_distance, auto_select_anchor_mode
+    from utils.definitions import get_parent_table, get_traversal_order
 
 class ComputeRetargetTransform:
     @classmethod
@@ -132,7 +134,7 @@ class ApplyRetargetTransform:
             "required": {
                 "skeleton_sequence": ("SKELETON_SEQ",),
                 "transform": ("SKELETON_TRANSFORM",),
-                "retargeting_mode": (["absolute", "relative"], {"default": "absolute"}),
+                "retargeting_mode": (["absolute", "relative", "fk"], {"default": "absolute"}),
                 "bounds_mode": (["none", "clamp", "scale_to_fit", "flag_only"], {"default": "none"}),
             },
             "optional": {
@@ -178,35 +180,109 @@ class ApplyRetargetTransform:
             # Prepare scale
             scale = transform["scale"]
             
-            # Current Driving Position (xy) is driving_sequence frame i
-            # Delta calculation
-            # We need to compute delta for EACH frame relative to driving_initial
-            
-            # 1. Translate current sequence by subtracting driving initial? 
-            # OR better: 
-            # Delta = xy - driving_initial (broadcasting [N, K, 2] - [K, 2])
-            
-            delta = xy - driving_initial
-            
-            # 2. Apply Scale to Delta
+            delta = xy - driving_initial  # [N, K, 2]
+
+            # Per-bone rescale: scale each keypoint's delta by the bone-length ratio
+            # (reference / driving) of the bone connecting it to its parent. Keeps
+            # arm/leg motion proportional when limb lengths differ between skeletons.
+            parent_table = get_parent_table(transform.get("format", ""))
+            if parent_table:
+                K = delta.shape[1]
+                ratios = torch.ones(K, dtype=xy.dtype, device=device)
+                for k in range(K):
+                    p = parent_table.get(k)
+                    if p is None or k >= K or p >= K:
+                        continue
+                    l_d = torch.norm(driving_initial[k] - driving_initial[p]).item()
+                    l_r = torch.norm(reference_initial[k] - reference_initial[p]).item()
+                    if l_d > 1e-6:
+                        ratios[k] = l_r / l_d
+                delta = delta * ratios.view(1, K, 1)
+
             if scale != 1.0:
                 delta = delta * scale
-                
-            # 3. Apply Rotation to Delta
+
             rotation = transform["rotation"]
             if abs(rotation) > 1e-6:
                 cos_r = math.cos(rotation)
                 sin_r = math.sin(rotation)
-                
-                # Rotation matrix multiplication
                 d_x = delta[:, :, 0] * cos_r - delta[:, :, 1] * sin_r
                 d_y = delta[:, :, 0] * sin_r + delta[:, :, 1] * cos_r
                 delta = torch.stack([d_x, d_y], dim=2)
-                
-            # 4. Add to Reference Initial
-            # result = reference_initial + delta
+
             xy = reference_initial + delta
-            
+
+        elif retargeting_mode == "fk":
+            # Forward-kinematics retargeting: walk the skeleton tree from root,
+            # taking each bone's *direction* from driving's current frame and its
+            # *length* from the reference skeleton. Proportion-invariant.
+            if "driving_initial_pose" not in transform or "reference_initial_pose" not in transform:
+                print("Warning: Missing initial pose data for fk retargeting. Falling back to absolute.")
+                return self.apply(skeleton_sequence, transform, bounds_mode, "absolute", min_confidence)
+
+            driving_initial = torch.tensor(transform["driving_initial_pose"], device=device, dtype=xy.dtype)[:, :2]
+            reference_initial = torch.tensor(transform["reference_initial_pose"], device=device, dtype=xy.dtype)[:, :2]
+
+            format = transform.get("format", "")
+            parent_table = get_parent_table(format)
+            order = get_traversal_order(format)
+
+            if not parent_table or not order:
+                print(f"Warning: No parent table for format '{format}'. Falling back to relative.")
+                return self.apply(skeleton_sequence, transform, bounds_mode, "relative", min_confidence)
+
+            K = xy.shape[1]
+            out_xy = xy.clone()
+
+            # Rotation-transfer FK: for each bone, take the *angle change* from
+            # driving's t-pose to driving's current frame, and apply that rotation
+            # to the *reference's* t-pose bone (preserving the reference's joint
+            # angles and proportions). Length carries any per-frame foreshortening
+            # the driving bone exhibits, scaled to the reference bone length.
+            for k in order:
+                if k >= K:
+                    continue
+                p = parent_table.get(k)
+                if p is None:
+                    # Root: translate by driving's root displacement.
+                    out_xy[:, k] = reference_initial[k] + (xy[:, k] - driving_initial[k])
+                    continue
+                if p >= K:
+                    continue
+
+                drv_init_bone = driving_initial[k] - driving_initial[p]      # [2]
+                drv_curr_bone = xy[:, k] - xy[:, p]                          # [N, 2]
+                ref_bone = reference_initial[k] - reference_initial[p]       # [2]
+
+                drv_init_len = torch.norm(drv_init_bone)
+                ref_len = torch.norm(ref_bone)
+
+                # Degenerate: either driving t-pose bone or reference bone is zero
+                # length -> we have no angle to work with, just paste the reference
+                # bone offset onto the parent.
+                if drv_init_len < 1e-6 or ref_len < 1e-6:
+                    out_xy[:, k] = out_xy[:, p] + ref_bone
+                    continue
+
+                drv_init_angle = torch.atan2(drv_init_bone[1], drv_init_bone[0])
+                drv_curr_angle = torch.atan2(drv_curr_bone[:, 1], drv_curr_bone[:, 0])  # [N]
+                ref_angle = torch.atan2(ref_bone[1], ref_bone[0])
+
+                delta_angle = drv_curr_angle - drv_init_angle               # [N]
+                new_angle = ref_angle + delta_angle                          # [N]
+
+                drv_curr_len = torch.norm(drv_curr_bone, dim=1)              # [N]
+                foreshorten = drv_curr_len / drv_init_len                    # [N]
+                new_len = ref_len * foreshorten                              # [N]
+
+                new_bone = torch.stack([
+                    torch.cos(new_angle) * new_len,
+                    torch.sin(new_angle) * new_len,
+                ], dim=1)                                                    # [N, 2]
+                out_xy[:, k] = out_xy[:, p] + new_bone
+
+            xy = out_xy
+
         else:
             # Absolute Retargeting (Original Logic)
             

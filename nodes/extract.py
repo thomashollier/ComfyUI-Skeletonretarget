@@ -39,8 +39,16 @@ class ExtractSkeletonFromPose:
         # Typically pose_data is a list of frames, where each frame is a list of people or a dict
         # ComfyUI DWPose often returns: List[Dict{'people': List[Dict]}]
         
-        frames = pose_data
-        
+        # Normalize pose_data to a list of frames.
+        # Some nodes (e.g. DWPose) return List[Dict], while others
+        # (e.g. OpenPose Studio) return a single Dict with 'people'.
+        if isinstance(pose_data, dict):
+            frames = [pose_data]
+        elif isinstance(pose_data, list) and len(pose_data) > 0 and isinstance(pose_data[0], dict) and 'canvas_width' in pose_data[0]:
+            frames = pose_data
+        else:
+            frames = pose_data
+
         # Determine Keypoint Count based on format
         k_count = 18
         if format == "BODY-25":
@@ -175,6 +183,13 @@ class ExtractSkeletonFromPose:
                             _, H, W, _ = image_for_dimensions.shape
                             final_kp_np[:, 0] /= W
                             final_kp_np[:, 1] /= H
+                        elif isinstance(frame_content, dict) and 'canvas_width' in frame_content:
+                            # Use canvas dimensions from pose data (e.g. OpenPose Studio)
+                            cw = frame_content.get('canvas_width', 1)
+                            ch = frame_content.get('canvas_height', 1)
+                            if cw > 0 and ch > 0:
+                                final_kp_np[:, 0] /= cw
+                                final_kp_np[:, 1] /= ch
                         else:
                             # Warn once?
                             pass
