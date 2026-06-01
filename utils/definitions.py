@@ -238,6 +238,102 @@ LIMB_CONNECTIONS = {
     },
 }
 
+# Parent-child relationships for FK-style retargeting.
+# Each entry maps child_idx -> parent_idx; the root is mapped to None.
+PARENT_TABLE: Dict[str, Dict[int, int]] = {
+    "COCO-18": {
+        1: None,   # neck = root
+        0: 1,      # nose
+        2: 1, 3: 2, 4: 3,        # right arm
+        5: 1, 6: 5, 7: 6,        # left arm
+        8: 1, 9: 8, 10: 9,       # right leg
+        11: 1, 12: 11, 13: 12,   # left leg
+        14: 0, 16: 14,           # right eye, ear
+        15: 0, 17: 15,           # left eye, ear
+    },
+    "BODY-25": {
+        8: None,   # mid_hip = root
+        1: 8,      # neck
+        0: 1,      # nose
+        2: 1, 3: 2, 4: 3,        # right arm
+        5: 1, 6: 5, 7: 6,        # left arm
+        9: 8, 10: 9, 11: 10,     # right leg
+        12: 8, 13: 12, 14: 13,   # left leg
+        15: 0, 17: 15,           # right eye, ear
+        16: 0, 18: 16,           # left eye, ear
+        19: 14, 20: 19, 21: 14,  # left foot
+        22: 11, 23: 22, 24: 11,  # right foot
+    },
+}
+
+def _derive_coco133_parent_table() -> Dict[int, int]:
+    """Build COCO-133 parent table via BFS over LIMB_CONNECTIONS."""
+    from collections import defaultdict, deque
+    body = LIMB_CONNECTIONS["COCO-133"]["body"]
+    left_hand = LIMB_CONNECTIONS["COCO-133"]["left_hand"]
+    right_hand = LIMB_CONNECTIONS["COCO-133"]["right_hand"]
+    face = LIMB_CONNECTIONS["COCO-133"]["face"]
+
+    adj = defaultdict(set)
+    for a, b in body + left_hand + right_hand + face:
+        adj[a].add(b)
+        adj[b].add(a)
+
+    parent: Dict[int, int] = {}
+
+    def bfs(root: int):
+        parent[root] = None
+        q = deque([root])
+        while q:
+            n = q.popleft()
+            for nb in adj[n]:
+                if nb not in parent:
+                    parent[nb] = n
+                    q.append(nb)
+
+    # Body rooted at left_hip (11) -- a stable torso point; sub-trees follow naturally.
+    bfs(11)
+    # Face is disconnected from body in LIMB_CONNECTIONS; root it at face_start (23).
+    if 23 not in parent:
+        bfs(23)
+    return parent
+
+_COCO133_PARENT_CACHE: Dict[int, int] = {}
+
+def get_parent_table(format: str) -> Dict[int, int]:
+    """Return {child_idx: parent_idx_or_None} for a given format."""
+    if format in PARENT_TABLE:
+        return PARENT_TABLE[format]
+    if format == "COCO-133":
+        global _COCO133_PARENT_CACHE
+        if not _COCO133_PARENT_CACHE:
+            _COCO133_PARENT_CACHE = _derive_coco133_parent_table()
+        return _COCO133_PARENT_CACHE
+    return {}
+
+def get_traversal_order(format: str) -> List[int]:
+    """BFS order from root(s). Multi-root formats list each root then its subtree."""
+    from collections import deque
+    pt = get_parent_table(format)
+    if not pt:
+        return []
+    children: Dict[int, List[int]] = {k: [] for k in pt}
+    roots: List[int] = []
+    for child, par in pt.items():
+        if par is None:
+            roots.append(child)
+        else:
+            children.setdefault(par, []).append(child)
+    order: List[int] = []
+    for root in roots:
+        q = deque([root])
+        while q:
+            n = q.popleft()
+            order.append(n)
+            for c in children.get(n, []):
+                q.append(c)
+    return order
+
 # Define colors for visualization (B, G, R) format for OpenCV
 LIMB_COLORS = {
     # Body
